@@ -9,6 +9,7 @@ import { useState } from "react";
 import { useForm }  from "react-hook-form";
 import { toast }    from "sonner";
 import { Building2, Key, Loader2, Save } from "lucide-react";
+import Link from "next/link";
 import { updateSettings, changePassword, type BusinessSettings, type SettingsInput } from "@/server/actions/settings";
 import { useSession } from "next-auth/react";
 import { cn } from "@/lib/utils";
@@ -159,6 +160,19 @@ export function SettingsClient({ initialSettings }: { initialSettings: BusinessS
             <h3 className="font-bold text-[var(--foreground)] text-base">Security & Password</h3>
             <p className="text-xs text-[var(--muted-foreground)]">Update your account login credentials.</p>
           </div>
+        </div>
+
+        <div className="max-w-md rounded-xl border border-[var(--border)] p-4">
+        <p className="text-sm font-semibold text-[var(--foreground)]">Forgot your current password?</p>
+        <p className="mt-1 text-xs text-[var(--muted-foreground)]">
+          Verify your registered email and phone number to securely reset it.
+        </p>
+        <Link
+          href="/forgot-password"
+          className="mt-3 inline-flex text-sm font-semibold text-[var(--primary)] hover:underline"
+        >
+          Forgot Password
+        </Link>
         </div>
 
         <form onSubmit={onChangePassword} className="space-y-4 max-w-md">

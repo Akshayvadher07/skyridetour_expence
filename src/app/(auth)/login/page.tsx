@@ -226,6 +226,12 @@ function LoginForm() {
             )}
           </div>
 
+          <div className="text-right">
+            <Link href="/forgot-password" className="text-xs font-medium text-[var(--primary)] hover:underline">
+              Forgot password?
+            </Link>
+          </div>
+
           {/* Submit */}
           <button
             id="login-submit-btn"
