@@ -141,7 +141,7 @@ export function TripForm({ open, onClose, onSuccess, trip }: TripFormProps) {
   const { register, handleSubmit, control, reset, watch, formState: { errors, isSubmitting } } = useForm<TripInput>({
     resolver: zodResolver(tripSchema) as unknown as Resolver<TripInput>,
     defaultValues: {
-      date: "", customerName: "", customerPhone: "", customerEmail: "", customerAddress: "",
+      date: "", customerName: "", customerPhone: "", customerEmail: "", customerAddress: "", clientAccountEmail: "",
       pickupLocation: "", dropLocation: "", tripType: "ONE_WAY", vehicleId: "", driverId: "",
       tripAmount: 0, paymentStatus: "PENDING", paymentMethod: "CASH",
       cngExpense: 0, petrolExpense: 0, dieselExpense: 0,
@@ -245,6 +245,11 @@ export function TripForm({ open, onClose, onSuccess, trip }: TripFormProps) {
             <Field label="Address / City (optional)" error={errors.customerAddress?.message}>
               <input type="text" placeholder="e.g. Satellite, Ahmedabad" {...register("customerAddress")} className={inp(!!errors.customerAddress)} />
             </Field>
+            {!isEdit && (
+              <Field label="Link to client account (optional)" error={errors.clientAccountEmail?.message}>
+                <input type="email" placeholder="Registered client account email" {...register("clientAccountEmail")} className={inp(!!errors.clientAccountEmail)} />
+              </Field>
+            )}
           </div>
 
           {/* ── Route Details ── */}

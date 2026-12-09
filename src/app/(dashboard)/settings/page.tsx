@@ -6,18 +6,8 @@ export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
   const result = await getSettings();
-
-  const settings = result.success
-    ? result.data
-    : {
-        companyName:   "SkyRideTour",
-        phone:         "+91 98765 43210",
-        email:         "info@skyridetour.com",
-        address:       "Somnath, Gujarat, India",
-        gstNumber:     "24AAAAA0000A1Z5",
-        invoicePrefix: "SRT-2026-",
-        currencySymbol: "₹",
-      };
-
-  return <SettingsClient initialSettings={settings} />;
+  if (!result.success) {
+    return <p className="py-20 text-center text-[var(--muted-foreground)]">{result.error}</p>;
+  }
+  return <SettingsClient initialSettings={result.data} />;
 }

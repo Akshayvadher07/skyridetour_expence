@@ -1,37 +1,32 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { LogoutButton } from "@/components/shared/LogoutButton";
+import { getAuthenticatedUser } from "@/lib/authorization";
 
 export const dynamic = "force-dynamic";
 
 export default async function ClientDashboardPage() {
-  const session = await getServerSession(authOptions);
-  if (!session) redirect("/login");
-  if (session.user.role !== "CLIENT") redirect(session.user.role === "ADMIN" ? "/admin" : "/dashboard");
+  const user = await getAuthenticatedUser();
+  if (!user) redirect("/login");
+  if (user.role !== "CLIENT") redirect(user.role === "ADMIN" ? "/admin" : "/dashboard");
 
-  const identityFilters = [
-    ...(session.user.email ? [{ customerEmail: { equals: session.user.email, mode: "insensitive" as const } }] : []),
-    ...(session.user.phone ? [{ customerPhone: session.user.phone }] : []),
-  ];
-  const trips = identityFilters.length
-    ? await prisma.trip.findMany({
-        where: { OR: identityFilters },
-        select: {
-          id: true,
-          tripNumber: true,
-          date: true,
-          pickupLocation: true,
-          dropLocation: true,
-          tripAmount: true,
-          paymentStatus: true,
-        },
-        orderBy: { date: "desc" },
-        take: 50,
-      })
-    : [];
+  const trips = await prisma.trip.findMany({
+    where: { clientId: user.id },
+    select: {
+      id: true,
+      tripNumber: true,
+      date: true,
+      pickupLocation: true,
+      dropLocation: true,
+      tripAmount: true,
+      paymentStatus: true,
+      payments: { select: { id: true, amount: true, paymentDate: true }, orderBy: { paymentDate: "desc" } },
+      invoices: { select: { id: true } },
+    },
+    orderBy: { date: "desc" },
+    take: 50,
+  });
 
   const formatCurrency = (amount: number) => new Intl.NumberFormat("en-IN", {
     style: "currency",
@@ -44,14 +39,17 @@ export default async function ClientDashboardPage() {
       <header className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4 sm:px-8">
         <Link href="/client/dashboard" className="text-lg font-bold">SkyRide<span className="text-[var(--primary)]">Tour</span></Link>
         <div className="flex items-center gap-4">
-          <span className="hidden text-sm text-[var(--muted-foreground)] sm:inline">{session.user.name}</span>
+          <span className="hidden text-sm text-[var(--muted-foreground)] sm:inline">{user.name}</span>
           <LogoutButton />
         </div>
       </header>
       <section className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-8">
         <p className="text-sm font-medium text-[var(--primary)]">CLIENT ACCOUNT</p>
         <h1 className="mt-1 text-2xl font-bold">Your trips</h1>
-        <p className="mt-1 text-sm text-[var(--muted-foreground)]">Trips associated with your account details appear here.</p>
+        <p className="mt-1 text-sm text-[var(--muted-foreground)]">Trips explicitly linked to your account appear here.</p>
+        <p className="mt-2 text-sm text-[var(--muted-foreground)]">
+          {user.email}{user.phone ? ` · ${user.phone}` : ""}
+        </p>
         {trips.length ? (
           <div className="mt-6 overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--card)]">
             <table className="w-full min-w-[640px] text-left text-sm">
@@ -61,7 +59,21 @@ export default async function ClientDashboardPage() {
               <tbody>
                 {trips.map((trip) => (
                   <tr key={trip.id} className="border-b border-[var(--border)] last:border-0">
-                    <td className="px-4 py-3 font-medium">{trip.tripNumber}</td>
+                    <td className="px-4 py-3 font-medium">
+                      {trip.tripNumber}
+                      <div className="mt-1 text-xs font-normal text-[var(--muted-foreground)]">
+                        {trip.payments.length > 0
+                          ? trip.payments.map((payment) => (
+                              <span key={payment.id} className="mr-2 block">
+                                Paid {formatCurrency(Number(payment.amount))} on {payment.paymentDate.toLocaleDateString("en-IN")}
+                              </span>
+                            ))
+                          : "No payments recorded"}
+                        {trip.invoices[0] && (
+                          <> · <Link className="text-[var(--primary)]" href={`/invoices/${trip.invoices[0].id}`}>Invoice</Link></>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-4 py-3">{trip.date.toLocaleDateString("en-IN")}</td>
                     <td className="px-4 py-3">{trip.pickupLocation} → {trip.dropLocation}</td>
                     <td className="px-4 py-3">{formatCurrency(trip.tripAmount)}</td>
@@ -74,7 +86,7 @@ export default async function ClientDashboardPage() {
         ) : (
           <div className="mt-6 rounded-xl border border-dashed border-[var(--border)] px-5 py-12 text-center">
             <p className="font-medium">No trips are linked to your account yet.</p>
-            <p className="mt-1 text-sm text-[var(--muted-foreground)]">Ask your SkyRideTour operator to use your registered email or phone number on the trip.</p>
+            <p className="mt-1 text-sm text-[var(--muted-foreground)]">Ask your SkyRideTour operator to link the booking to your client account.</p>
           </div>
         )}
       </section>

@@ -14,6 +14,7 @@ import {
 } from "@/lib/validators/vehicle";
 import type { ActionResult } from "@/types";
 import type { Prisma }       from "@prisma/client";
+import { canManageBusiness, getAuthenticatedUser, getOwnerDataScope } from "@/lib/authorization";
 
 // =============================================================================
 // TYPES
@@ -86,8 +87,11 @@ export async function getVehicles(
   onlyActive = false
 ): Promise<ActionResult<VehicleListItem[]>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const searchTerm = query.trim();
     const where: Prisma.VehicleWhereInput = {
+      ...getOwnerDataScope(user),
       ...(onlyActive && { isActive: true }),
       ...(searchTerm && {
         OR: [
@@ -102,8 +106,8 @@ export async function getVehicles(
       where,
       orderBy: { createdAt: "desc" },
       include: {
-        _count: { select: { trips: true, tollPasses: true } },
-        trips:  { select: { tripAmount: true } },
+        _count: { select: { trips: { where: getOwnerDataScope(user) }, tollPasses: { where: getOwnerDataScope(user) } } },
+        trips:  { where: getOwnerDataScope(user), select: { tripAmount: true } },
       },
     });
 
@@ -125,17 +129,20 @@ export async function getVehicleById(
   id: string
 ): Promise<ActionResult<VehicleDetailWithStats>> {
   try {
-    const vehicle = await prisma.vehicle.findUnique({
-      where: { id },
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const vehicle = await prisma.vehicle.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
       include: {
         trips: {
+          where: getOwnerDataScope(user),
           include: {
             driver:   { select: { name: true } },
           },
           orderBy: { date: "desc" },
         },
-        expenses:   { orderBy: { date: "desc" } },
-        tollPasses: { orderBy: { startDate: "desc" } },
+        expenses:   { where: getOwnerDataScope(user), orderBy: { date: "desc" } },
+        tollPasses: { where: getOwnerDataScope(user), orderBy: { startDate: "desc" } },
       },
     });
 
@@ -177,6 +184,8 @@ export async function createVehicle(
   data: VehicleInput
 ): Promise<ActionResult<{ id: string; name: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = vehicleSchema.safeParse(data);
     if (!parsed.success) {
       const msg = parsed.error.issues.map((i) => i.message).join(", ");
@@ -193,12 +202,13 @@ export async function createVehicle(
     if (existing) {
       return {
         success: false,
-        error: `Registration ${d.registrationNumber} is already registered to "${existing.name}".`,
+        error: `Registration ${d.registrationNumber} is already registered.`,
       };
     }
 
     const vehicle = await prisma.vehicle.create({
       data: {
+        ownerId:            user.role === "ADMIN" ? null : user.id,
         name:               d.name,
         registrationNumber: d.registrationNumber,
         model:              d.model              || null,
@@ -228,6 +238,8 @@ export async function updateVehicle(
   data: UpdateVehicleInput
 ): Promise<ActionResult<{ id: string; name: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = updateVehicleSchema.safeParse(data);
     if (!parsed.success) {
       const msg = parsed.error.issues.map((i) => i.message).join(", ");
@@ -244,10 +256,16 @@ export async function updateVehicle(
       if (conflict) {
         return {
           success: false,
-          error: `Registration ${d.registrationNumber} is already used by "${conflict.name}".`,
+          error: `Registration ${d.registrationNumber} is already registered.`,
         };
       }
     }
+
+    const existing = await prisma.vehicle.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!existing) return { success: false, error: "Vehicle not found." };
 
     const vehicle = await prisma.vehicle.update({
       where: { id },
@@ -281,7 +299,14 @@ export async function deleteVehicle(
   id: string
 ): Promise<ActionResult<{ id: string }>> {
   try {
-    const tripCount = await prisma.trip.count({ where: { vehicleId: id } });
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const existing = await prisma.vehicle.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!existing) return { success: false, error: "Vehicle not found." };
+    const tripCount = await prisma.trip.count({ where: { vehicleId: id, ...getOwnerDataScope(user) } });
     if (tripCount > 0) {
       return {
         success: false,
@@ -303,6 +328,13 @@ export async function toggleVehicleStatus(
   isActive: boolean
 ): Promise<ActionResult<{ id: string; isActive: boolean }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const existing = await prisma.vehicle.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!existing) return { success: false, error: "Vehicle not found." };
     const vehicle = await prisma.vehicle.update({
       where: { id },
       data:  { isActive },

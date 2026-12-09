@@ -10,6 +10,7 @@ import { prisma }         from "@/lib/prisma";
 import { z }              from "zod";
 import bcrypt             from "bcryptjs";
 import type { ActionResult } from "@/types";
+import { canManageBusiness, getAuthenticatedUser } from "@/lib/authorization";
 
 export interface BusinessSettings {
   companyName:   string;
@@ -35,11 +36,15 @@ export type SettingsInput = z.infer<typeof settingsSchema>;
 
 export async function getSettings(): Promise<ActionResult<BusinessSettings>> {
   try {
-    const setting = await prisma.setting.findFirst();
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const settingWhere = user.role === "ADMIN" ? { ownerId: null } : { ownerId: user.id };
+    const setting = await prisma.setting.findFirst({ where: settingWhere });
 
     if (!setting) {
       const created = await prisma.setting.create({
         data: {
+          ownerId: user.role === "ADMIN" ? null : user.id,
           companyName:    "SkyRideTour",
           phone:          "+91 98765 43210",
           email:          "info@skyridetour.com",
@@ -85,18 +90,22 @@ export async function updateSettings(
   data: SettingsInput
 ): Promise<ActionResult<BusinessSettings>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = settingsSchema.safeParse(data);
     if (!parsed.success) {
       return { success: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
     }
     const d = parsed.data;
 
-    const existing = await prisma.setting.findFirst();
+    const settingWhere = user.role === "ADMIN" ? { ownerId: null } : { ownerId: user.id };
+    const existing = await prisma.setting.findFirst({ where: settingWhere });
 
     if (existing) {
       await prisma.setting.update({
         where: { id: existing.id },
         data: {
+          ownerId: user.role === "ADMIN" ? null : user.id,
           companyName:    d.companyName,
           phone:          d.phone,
           email:          d.email,
@@ -109,6 +118,7 @@ export async function updateSettings(
     } else {
       await prisma.setting.create({
         data: {
+          ownerId:         user.role === "ADMIN" ? null : user.id,
           companyName:    d.companyName,
           phone:          d.phone,
           email:          d.email,
@@ -134,23 +144,26 @@ export async function changePassword(
   newPassword:     string
 ): Promise<ActionResult<void>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, error: "Unauthorized." };
+    if (userId !== user.id) return { success: false, error: "Forbidden." };
     if (newPassword.length < 8) {
       return { success: false, error: "New password must be at least 8 characters long." };
     }
 
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    if (!user || !user.passwordHash) {
+    const account = await prisma.user.findUnique({ where: { id: user.id } });
+    if (!account || !account.passwordHash) {
       return { success: false, error: "User not found." };
     }
 
-    const valid = await bcrypt.compare(currentPassword, user.passwordHash);
+    const valid = await bcrypt.compare(currentPassword, account.passwordHash);
     if (!valid) {
       return { success: false, error: "Current password is incorrect." };
     }
 
     const hashed = await bcrypt.hash(newPassword, 12);
     await prisma.user.update({
-      where: { id: userId },
+      where: { id: user.id },
       data:  { passwordHash: hashed },
     });
 

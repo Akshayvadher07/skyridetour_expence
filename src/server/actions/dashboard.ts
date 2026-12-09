@@ -7,6 +7,7 @@
 
 import { prisma } from "@/lib/prisma";
 import type { ActionResult } from "@/types";
+import { canManageBusiness, getAuthenticatedUser, getOwnerDataScope, getTripDataScope } from "@/lib/authorization";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -90,60 +91,34 @@ function daysFromNow(n: number): Date {
 
 // ─── Aggregate helpers ────────────────────────────────────────────────────────
 
-async function getTripMetrics(dateFrom: Date, dateTo: Date): Promise<PeriodMetrics> {
-  try {
-    const agg = await prisma.trip.aggregate({
-      where: { date: { gte: dateFrom, lte: dateTo } },
-      _sum:   { tripAmount: true, totalExpense: true, netProfit: true },
-      _count: { id: true },
-    });
-    return {
-      revenue:    Number(agg._sum.tripAmount  ?? 0),
-      expenses:   Number(agg._sum.totalExpense ?? 0),
-      netProfit:  Number(agg._sum.netProfit   ?? 0),
-      tripsCount: agg._count.id,
-    };
-  } catch {
-    return { revenue: 0, expenses: 0, netProfit: 0, tripsCount: 0 };
-  }
+async function getTripMetrics(
+  dateFrom: Date,
+  dateTo: Date,
+  scope: ReturnType<typeof getTripDataScope>
+): Promise<PeriodMetrics> {
+  const agg = await prisma.trip.aggregate({
+    where: { ...scope, date: { gte: dateFrom, lte: dateTo } },
+    _sum:   { tripAmount: true, totalExpense: true, netProfit: true },
+    _count: { id: true },
+  });
+  return {
+    revenue:    Number(agg._sum.tripAmount  ?? 0),
+    expenses:   Number(agg._sum.totalExpense ?? 0),
+    netProfit:  Number(agg._sum.netProfit   ?? 0),
+    tripsCount: agg._count.id,
+  };
 }
 
 // ─── Fallback Demo Data when DB is unreachable ───────────────────────────────
-
-const FALLBACK_DASHBOARD_DATA: DashboardData = {
-  today: { revenue: 3000, expenses: 1150, netProfit: 1850, tripsCount: 1 },
-  thisMonth: { revenue: 86300, expenses: 39710, netProfit: 46590, tripsCount: 10 },
-  breakdown: {
-    cng: 7200, petrol: 0, diesel: 16100, toll: 2980, parking: 1850,
-    driverExpense: 5950, food: 2100, accommodation: 2500, other: 0,
-    maintenance: 3500, repair: 0, insurance: 8500, driverSalary: 18000,
-    cleaning: 0, service: 0, overheadOther: 0,
-  },
-  trend: [
-    { date: "2026-07-25", revenue: 3000, expenses: 1150, profit: 1850 },
-    { date: "2026-08-01", revenue: 8500, expenses: 4100, profit: 4400 },
-    { date: "2026-08-05", revenue: 5500, expenses: 2370, profit: 3130 },
-    { date: "2026-08-10", revenue: 18000, expenses: 11150, profit: 6850 },
-    { date: "2026-08-15", revenue: 4000, expenses: 1400, profit: 2600 },
-    { date: "2026-08-20", revenue: 7200, expenses: 3280, profit: 3920 },
-    { date: "2026-08-25", revenue: 4800, expenses: 1600, profit: 3200 },
-    { date: "2026-09-01", revenue: 6500, expenses: 3060, profit: 3440 },
-    { date: "2026-09-08", revenue: 12000, expenses: 6550, profit: 5450 },
-    { date: "2026-09-14", revenue: 11000, expenses: 5220, profit: 5780 },
-  ],
-  recentTrips: [
-    { id: "demo-1", tripNumber: "SRT-2026-0001", date: new Date("2026-07-25"), pickupLocation: "Somnath", dropLocation: "Somnath", tripAmount: 3000, netProfit: 1850, paymentStatus: "PAID", customerName: "Amit Shah" },
-    { id: "demo-2", tripNumber: "SRT-2026-0002", date: new Date("2026-08-01"), pickupLocation: "Ahmedabad Airport", dropLocation: "Somnath Temple", tripAmount: 8500, netProfit: 4400, paymentStatus: "PAID", customerName: "Rajesh Patel" },
-    { id: "demo-3", tripNumber: "SRT-2026-0003", date: new Date("2026-08-05"), pickupLocation: "Rajkot", dropLocation: "Dwarkadhish Temple", tripAmount: 5500, netProfit: 3130, paymentStatus: "PARTIAL", customerName: "Amit Shah" },
-  ],
-  alerts: { pendingPayments: 2, insuranceExpiring: 0, pucExpiring: 0, licenseExpiring: 0, tollPassExpiring: 0 },
-  dbConnected: false,
-};
 
 // ─── Main dashboard action ────────────────────────────────────────────────────
 
 export async function getDashboardData(): Promise<ActionResult<DashboardData>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const tripScope = getTripDataScope(user);
+    const ownerScope = getOwnerDataScope(user);
     const now   = new Date();
     const todayStart = startOfDay(now);
     const todayEnd   = endOfDay(now);
@@ -163,11 +138,11 @@ export async function getDashboardData(): Promise<ActionResult<DashboardData>> {
       tollPassExpiring,
       last30DaysTrips,
     ] = await Promise.all([
-      getTripMetrics(todayStart, todayEnd),
-      getTripMetrics(monthStart, todayEnd),
+      getTripMetrics(todayStart, todayEnd, tripScope),
+      getTripMetrics(monthStart, todayEnd, tripScope),
 
       prisma.trip.aggregate({
-        where: { date: { gte: monthStart, lte: todayEnd } },
+        where: { ...tripScope, date: { gte: monthStart, lte: todayEnd } },
         _sum: {
           cngExpense: true, petrolExpense: true, dieselExpense: true,
           tollExpense: true, parkingExpense: true, driverExpense: true,
@@ -177,11 +152,12 @@ export async function getDashboardData(): Promise<ActionResult<DashboardData>> {
 
       prisma.expense.groupBy({
         by:    ["category"],
-        where: { date: { gte: monthStart, lte: todayEnd } },
+        where: { ...ownerScope, date: { gte: monthStart, lte: todayEnd } },
         _sum:  { amount: true },
       }),
 
       prisma.trip.findMany({
+        where: tripScope,
         take:    8,
         orderBy: { date: "desc" },
         select: {
@@ -192,14 +168,14 @@ export async function getDashboardData(): Promise<ActionResult<DashboardData>> {
         },
       }),
 
-      prisma.trip.count({ where: { paymentStatus: { in: ["PENDING", "PARTIAL"] } } }),
-      prisma.vehicle.count({ where: { insuranceExpiry: { lte: alertDate, gte: now }, isActive: true } }),
-      prisma.vehicle.count({ where: { pucExpiry:       { lte: alertDate, gte: now }, isActive: true } }),
-      prisma.driver.count({ where:  { licenseExpiry:   { lte: alertDate, gte: now }, status: "ACTIVE" } }),
-      prisma.tollPass.count({ where: { expiryDate:     { lte: alertDate, gte: now }, isActive: true } }),
+      prisma.trip.count({ where: { ...tripScope, paymentStatus: { in: ["PENDING", "PARTIAL"] } } }),
+      prisma.vehicle.count({ where: { ...ownerScope, insuranceExpiry: { lte: alertDate, gte: now }, isActive: true } }),
+      prisma.vehicle.count({ where: { ...ownerScope, pucExpiry:       { lte: alertDate, gte: now }, isActive: true } }),
+      prisma.driver.count({ where:  { ...ownerScope, licenseExpiry:   { lte: alertDate, gte: now }, status: "ACTIVE" } }),
+      prisma.tollPass.count({ where: { ...ownerScope, expiryDate:     { lte: alertDate, gte: now }, isActive: true } }),
 
       prisma.trip.findMany({
-        where:   { date: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } },
+        where:   { ...tripScope, date: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } },
         select:  { date: true, tripAmount: true, totalExpense: true, netProfit: true },
         orderBy: { date: "asc" },
       }),
@@ -264,11 +240,8 @@ export async function getDashboardData(): Promise<ActionResult<DashboardData>> {
         dbConnected: true,
       },
     };
-  } catch {
-    console.warn("[getDashboardData] Database server offline, using fallback preview data.");
-    return {
-      success: true,
-      data: FALLBACK_DASHBOARD_DATA,
-    };
+  } catch (error) {
+    console.error("[getDashboardData]", error);
+    return { success: false, error: "Failed to fetch dashboard data." };
   }
 }

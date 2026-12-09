@@ -7,6 +7,7 @@
 
 import { prisma } from "@/lib/prisma";
 import type { ActionResult } from "@/types";
+import { getAuthenticatedUser, getOwnerDataScope, getTripDataScope } from "@/lib/authorization";
 
 export interface SearchResultItem {
   id:       string;
@@ -20,6 +21,8 @@ export async function globalSearch(
   query: string
 ): Promise<ActionResult<SearchResultItem[]>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, error: "Unauthorized." };
     if (!query || query.trim().length < 2) {
       return { success: true, data: [] };
     }
@@ -28,7 +31,7 @@ export async function globalSearch(
 
     const [trips, vehicles, drivers] = await Promise.all([
       prisma.trip.findMany({
-        where: {
+        where: { ...getTripDataScope(user),
           OR: [
             { tripNumber:     { contains: q, mode: "insensitive" } },
             { customerName:   { contains: q, mode: "insensitive" } },
@@ -41,8 +44,9 @@ export async function globalSearch(
         select: { id: true, tripNumber: true, customerName: true, pickupLocation: true, dropLocation: true },
       }),
 
-      prisma.vehicle.findMany({
+      user.role === "CLIENT" ? Promise.resolve([]) : prisma.vehicle.findMany({
         where: {
+          ...getOwnerDataScope(user),
           OR: [
             { name:               { contains: q, mode: "insensitive" } },
             { registrationNumber: { contains: q, mode: "insensitive" } },
@@ -52,8 +56,9 @@ export async function globalSearch(
         select: { id: true, name: true, registrationNumber: true },
       }),
 
-      prisma.driver.findMany({
+      user.role === "CLIENT" ? Promise.resolve([]) : prisma.driver.findMany({
         where: {
+          ...getOwnerDataScope(user),
           OR: [
             { name:          { contains: q, mode: "insensitive" } },
             { phone:         { contains: q, mode: "insensitive" } },

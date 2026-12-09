@@ -7,6 +7,7 @@
 
 import { prisma } from "@/lib/prisma";
 import type { ActionResult } from "@/types";
+import { canManageBusiness, getAuthenticatedUser, getOwnerDataScope, getTripDataScope } from "@/lib/authorization";
 
 export interface AlertItem {
   id:       string;
@@ -24,6 +25,10 @@ export interface SystemAlerts {
 
 export async function getSystemAlerts(): Promise<ActionResult<SystemAlerts>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const ownerScope = getOwnerDataScope(user);
+    const tripScope = getTripDataScope(user);
     const now       = new Date();
     const alertDate = new Date();
     alertDate.setDate(now.getDate() + 30);
@@ -37,7 +42,7 @@ export async function getSystemAlerts(): Promise<ActionResult<SystemAlerts>> {
     ] = await Promise.all([
       // Pending / Partial payments
       prisma.trip.findMany({
-        where:   { paymentStatus: { in: ["PENDING", "PARTIAL"] } },
+        where:   { ...tripScope, paymentStatus: { in: ["PENDING", "PARTIAL"] } },
         take:    5,
         orderBy: { date: "desc" },
         select:  { id: true, tripNumber: true, tripAmount: true, customerName: true },
@@ -45,28 +50,28 @@ export async function getSystemAlerts(): Promise<ActionResult<SystemAlerts>> {
 
       // Insurance expiring within 30 days or already expired
       prisma.vehicle.findMany({
-        where:   { insuranceExpiry: { lte: alertDate }, isActive: true },
+        where:   { ...ownerScope, insuranceExpiry: { lte: alertDate }, isActive: true },
         take:    5,
         select:  { id: true, name: true, registrationNumber: true, insuranceExpiry: true },
       }),
 
       // PUC expiring within 30 days or already expired
       prisma.vehicle.findMany({
-        where:   { pucExpiry: { lte: alertDate }, isActive: true },
+        where:   { ...ownerScope, pucExpiry: { lte: alertDate }, isActive: true },
         take:    5,
         select:  { id: true, name: true, registrationNumber: true, pucExpiry: true },
       }),
 
       // License expiring within 30 days or already expired
       prisma.driver.findMany({
-        where:   { licenseExpiry: { lte: alertDate }, status: "ACTIVE" },
+        where:   { ...ownerScope, licenseExpiry: { lte: alertDate }, status: "ACTIVE" },
         take:    5,
         select:  { id: true, name: true, licenseExpiry: true },
       }),
 
       // Toll pass expiring within 30 days
       prisma.tollPass.findMany({
-        where:   { expiryDate: { lte: alertDate }, isActive: true },
+        where:   { ...ownerScope, expiryDate: { lte: alertDate }, isActive: true },
         take:    5,
         select:  { id: true, passName: true, expiryDate: true, vehicle: { select: { name: true } } },
       }),

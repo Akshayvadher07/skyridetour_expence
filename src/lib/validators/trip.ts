@@ -50,6 +50,7 @@ export const tripSchema = z.object({
   customerPhone:   z.string().trim().regex(/^[6-9]\d{9}$/, "Enter a valid 10-digit Indian mobile number"),
   customerEmail:   z.string().email("Invalid email").optional().or(z.literal("")),
   customerAddress: z.string().max(300).optional().or(z.literal("")),
+  clientAccountEmail: z.string().trim().email("Enter the registered client account email").optional().or(z.literal("")),
 
   // Route
   pickupLocation:  z.string().min(2, "Pickup location is required").max(200).trim(),
@@ -89,7 +90,7 @@ export const tripSchema = z.object({
   notes: z.string().max(1000).optional().or(z.literal("")),
 });
 
-export const updateTripSchema = tripSchema.partial();
+export const updateTripSchema = tripSchema.omit({ clientAccountEmail: true }).partial();
 
 export type TripInput       = z.infer<typeof tripSchema>;
 export type UpdateTripInput = z.infer<typeof updateTripSchema>;

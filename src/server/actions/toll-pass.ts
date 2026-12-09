@@ -10,6 +10,7 @@ import {
 } from "@/lib/validators/toll-pass";
 import type { ActionResult } from "@/types";
 import type { Prisma }       from "@prisma/client";
+import { canManageBusiness, getAuthenticatedUser, getOwnerDataScope } from "@/lib/authorization";
 
 export type TollPassWithVehicle = Prisma.TollPassGetPayload<{
   include: { vehicle: { select: { name: true; registrationNumber: true } } };
@@ -19,7 +20,9 @@ export async function getTollPasses(
   vehicleId?: string
 ): Promise<ActionResult<TollPassWithVehicle[]>> {
   try {
-    const where: Prisma.TollPassWhereInput = vehicleId ? { vehicleId } : {};
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const where: Prisma.TollPassWhereInput = { ...getOwnerDataScope(user), ...(vehicleId ? { vehicleId } : {}) };
     const passes = await prisma.tollPass.findMany({
       where,
       orderBy: { startDate: "desc" },
@@ -36,8 +39,10 @@ export async function getTollPassById(
   id: string
 ): Promise<ActionResult<TollPassWithVehicle>> {
   try {
-    const pass = await prisma.tollPass.findUnique({
-      where: { id },
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const pass = await prisma.tollPass.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
       include: { vehicle: { select: { name: true, registrationNumber: true } } },
     });
     if (!pass) return { success: false, error: "Toll pass not found." };
@@ -52,14 +57,21 @@ export async function createTollPass(
   data: TollPassInput
 ): Promise<ActionResult<{ id: string; passName: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = tollPassSchema.safeParse(data);
     if (!parsed.success) {
       return { success: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
     }
     const d = parsed.data;
+    if (user.role !== "ADMIN" && !(await prisma.vehicle.findFirst({
+      where: { id: d.vehicleId, ownerId: user.id },
+      select: { id: true },
+    }))) return { success: false, error: "Vehicle not found." };
 
     const pass = await prisma.tollPass.create({
       data: {
+        ownerId:       user.role === "ADMIN" ? null : user.id,
         passName:      d.passName,
         vehicleId:     d.vehicleId,
         passCost:      d.passCost,
@@ -85,11 +97,23 @@ export async function updateTollPass(
   data: UpdateTollPassInput
 ): Promise<ActionResult<{ id: string; passName: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = updateTollPassSchema.safeParse(data);
     if (!parsed.success) {
       return { success: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
     }
     const d = parsed.data;
+
+    const existing = await prisma.tollPass.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!existing) return { success: false, error: "Toll pass not found." };
+    if (user.role !== "ADMIN" && d.vehicleId && !(await prisma.vehicle.findFirst({
+      where: { id: d.vehicleId, ownerId: user.id },
+      select: { id: true },
+    }))) return { success: false, error: "Vehicle not found." };
 
     const pass = await prisma.tollPass.update({
       where: { id },
@@ -118,6 +142,13 @@ export async function deleteTollPass(
   id: string
 ): Promise<ActionResult<{ id: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const existing = await prisma.tollPass.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!existing) return { success: false, error: "Toll pass not found." };
     await prisma.tollPass.delete({ where: { id } });
     revalidatePath("/toll-passes");
     return { success: true, data: { id } };
@@ -132,8 +163,16 @@ export async function incrementTollPassUsage(
   vehicleId: string
 ): Promise<void> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return;
+    const vehicle = await prisma.vehicle.findFirst({
+      where: { id: vehicleId, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!vehicle) return;
     const activePasses = await prisma.tollPass.findMany({
       where: {
+        ...getOwnerDataScope(user),
         vehicleId,
         isActive:   true,
         expiryDate: { gte: new Date() },

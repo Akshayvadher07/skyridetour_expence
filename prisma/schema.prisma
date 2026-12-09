@@ -127,6 +127,14 @@ model User {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
+  vehicles     Vehicle[]   @relation("VehicleOwner")
+  drivers      Driver[]    @relation("DriverOwner")
+  trips        Trip[]      @relation("TripOwner")
+  clientTrips  Trip[]      @relation("TripClient")
+  expenses     Expense[]   @relation("ExpenseOwner")
+  tollPasses   TollPass[]  @relation("TollPassOwner")
+  settings     Setting[]   @relation("SettingOwner")
+
   @@map("users")
 }
 
@@ -148,6 +156,8 @@ model PasswordResetToken {
 /// Fleet vehicles used for trip delivery
 model Vehicle {
   id                 String      @id @default(cuid()) @map("_id")
+  ownerId            String?
+  owner              User?       @relation("VehicleOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   /// Human-readable name e.g. "Innova Crysta White"
   name               String
   registrationNumber String      @unique
@@ -169,6 +179,7 @@ model Vehicle {
   tollPasses TollPass[]
 
   @@map("vehicles")
+  @@index([ownerId])
 }
 
 // ─── Driver ───────────────────────────────────────────────────────────────────
@@ -176,6 +187,8 @@ model Vehicle {
 /// Professional drivers employed or contracted by the business
 model Driver {
   id            String       @id @default(cuid()) @map("_id")
+  ownerId       String?
+  owner         User?        @relation("DriverOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   name          String
   phone         String
   licenseNumber String       @unique
@@ -191,6 +204,7 @@ model Driver {
   trips Trip[]
 
   @@map("drivers")
+  @@index([ownerId])
 }
 
 // ─── Trip ─────────────────────────────────────────────────────────────────────
@@ -200,6 +214,10 @@ model Driver {
 /// Inline customer details directly on the trip entity per business requirements.
 model Trip {
   id         String   @id @default(cuid()) @map("_id")
+  ownerId    String?
+  owner      User?    @relation("TripOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  clientId   String?
+  client     User?    @relation("TripClient", fields: [clientId], references: [id], onDelete: SetNull)
   /// Human-readable, unique, sequential: SRT-2026-0001
   tripNumber String   @unique
   /// Date of the trip — indexed for dashboard date-range queries
@@ -284,6 +302,8 @@ model Trip {
   // ── Indexes ────────────────────────────────────────────────────────────────
   /// Covering index for dashboard date range queries
   @@index([date])
+  @@index([ownerId])
+  @@index([clientId])
   /// For the pending payments view (filtered by status)
   @@index([paymentStatus])
   /// For inline customer lookup during search
@@ -308,6 +328,8 @@ model Trip {
 /// Can optionally link to a Vehicle (asset cost) or a Trip (direct cost).
 model Expense {
   id          String          @id @default(cuid()) @map("_id")
+  ownerId     String?
+  owner       User?           @relation("ExpenseOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   date        DateTime        @default(now())
   category    ExpenseCategory
   amount      Float
@@ -330,6 +352,7 @@ model Expense {
   @@index([vehicleId])
   @@index([tripId])
   @@map("expenses")
+  @@index([ownerId])
 }
 
 // ─── TollPass ─────────────────────────────────────────────────────────────────
@@ -337,6 +360,8 @@ model Expense {
 /// Annual or multi-use toll passes assigned to specific fleet vehicles.
 model TollPass {
   id            String   @id @default(cuid()) @map("_id")
+  ownerId       String?
+  owner         User?    @relation("TollPassOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   passName      String
   vehicleId     String
   /// Cascade: deleting a vehicle removes its active passes
@@ -355,6 +380,7 @@ model TollPass {
   updatedAt     DateTime @updatedAt
 
   @@index([vehicleId])
+  @@index([ownerId])
   @@index([expiryDate])
   @@map("toll_passes")
 }
@@ -418,6 +444,8 @@ model Invoice {
 /// Stores business profile, invoice config, and display preferences.
 model Setting {
   id                String  @id @default(cuid()) @map("_id")
+  ownerId           String?
+  owner             User?   @relation("SettingOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   companyName       String  @default("SkyRideTour")
   logoUrl           String?
   phone             String?
@@ -431,5 +459,6 @@ model Setting {
   /// Display symbol — defaults to Indian Rupee
   currencySymbol    String  @default("₹")
 
+  @@index([ownerId])
   @@map("settings")
 }

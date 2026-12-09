@@ -14,6 +14,7 @@ import {
 } from "@/lib/validators/driver";
 import type { ActionResult } from "@/types";
 import type { Prisma }       from "@prisma/client";
+import { canManageBusiness, getAuthenticatedUser, getOwnerDataScope } from "@/lib/authorization";
 
 // =============================================================================
 // TYPES
@@ -62,23 +63,26 @@ export async function getDrivers(
   query = ""
 ): Promise<ActionResult<DriverListItem[]>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const searchTerm = query.trim();
     const where: Prisma.DriverWhereInput = searchTerm
       ? {
+          ...getOwnerDataScope(user),
           OR: [
             { name:          { contains: searchTerm, mode: "insensitive" } },
             { phone:         { contains: searchTerm, mode: "insensitive" } },
             { licenseNumber: { contains: searchTerm, mode: "insensitive" } },
           ],
         }
-      : {};
+      : getOwnerDataScope(user);
 
     const raw = await prisma.driver.findMany({
       where,
       orderBy: { createdAt: "desc" },
       include: {
-        _count: { select: { trips: true } },
-        trips:  { select: { driverExpense: true } },
+        _count: { select: { trips: { where: getOwnerDataScope(user) } } },
+        trips:  { where: getOwnerDataScope(user), select: { driverExpense: true } },
       },
     });
 
@@ -106,10 +110,13 @@ export async function getDriverById(
   id: string
 ): Promise<ActionResult<DriverDetailWithStats>> {
   try {
-    const driver = await prisma.driver.findUnique({
-      where: { id },
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const driver = await prisma.driver.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
       include: {
         trips: {
+          where: getOwnerDataScope(user),
           include: {
             vehicle:  { select: { name: true } },
           },
@@ -148,6 +155,8 @@ export async function createDriver(
   data: DriverInput
 ): Promise<ActionResult<{ id: string; name: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = driverSchema.safeParse(data);
     if (!parsed.success) {
       return { success: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
@@ -160,11 +169,12 @@ export async function createDriver(
       select: { id: true, name: true },
     });
     if (existing) {
-      return { success: false, error: `License ${d.licenseNumber} already registered to "${existing.name}".` };
+      return { success: false, error: `License ${d.licenseNumber} is already registered.` };
     }
 
     const driver = await prisma.driver.create({
       data: {
+        ownerId:       user.role === "ADMIN" ? null : user.id,
         name:          d.name,
         phone:         d.phone,
         licenseNumber: d.licenseNumber,
@@ -190,6 +200,8 @@ export async function updateDriver(
   data: UpdateDriverInput
 ): Promise<ActionResult<{ id: string; name: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = updateDriverSchema.safeParse(data);
     if (!parsed.success) {
       return { success: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
@@ -202,9 +214,15 @@ export async function updateDriver(
         select: { id: true, name: true },
       });
       if (conflict) {
-        return { success: false, error: `License ${d.licenseNumber} is used by "${conflict.name}".` };
+        return { success: false, error: `License ${d.licenseNumber} is already registered.` };
       }
     }
+
+    const existing = await prisma.driver.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!existing) return { success: false, error: "Driver not found." };
 
     const driver = await prisma.driver.update({
       where: { id },
@@ -234,7 +252,14 @@ export async function deleteDriver(
   id: string
 ): Promise<ActionResult<{ id: string }>> {
   try {
-    const tripCount = await prisma.trip.count({ where: { driverId: id } });
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const existing = await prisma.driver.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!existing) return { success: false, error: "Driver not found." };
+    const tripCount = await prisma.trip.count({ where: { driverId: id, ...getOwnerDataScope(user) } });
     if (tripCount > 0) {
       return {
         success: false,
@@ -255,6 +280,13 @@ export async function updateDriverStatus(
   status: "ACTIVE" | "INACTIVE" | "ON_LEAVE"
 ): Promise<ActionResult<{ id: string; status: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const existing = await prisma.driver.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!existing) return { success: false, error: "Driver not found." };
     const driver = await prisma.driver.update({
       where: { id },
       data:  { status },

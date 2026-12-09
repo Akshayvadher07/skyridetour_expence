@@ -9,6 +9,7 @@ import { revalidatePath }  from "next/cache";
 import { prisma }          from "@/lib/prisma";
 import type { ActionResult } from "@/types";
 import type { Prisma }       from "@prisma/client";
+import { canManageBusiness, getAuthenticatedUser, getTripDataScope } from "@/lib/authorization";
 
 export type InvoiceDetail = Prisma.InvoiceGetPayload<{
   include: {
@@ -46,6 +47,15 @@ export async function getOrCreateInvoiceForTrip(
   tripId: string
 ): Promise<ActionResult<InvoiceDetail>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, error: "Unauthorized." };
+
+    const trip = await prisma.trip.findFirst({
+      where: { id: tripId, ...getTripDataScope(user) },
+      include: { payments: true },
+    });
+    if (!trip) return { success: false, error: "Trip not found." };
+
     const existing = await prisma.invoice.findUnique({
       where: { tripId },
       include: {
@@ -63,12 +73,7 @@ export async function getOrCreateInvoiceForTrip(
       return { success: true, data: existing };
     }
 
-    const trip = await prisma.trip.findUnique({
-      where: { id: tripId },
-      include: { payments: true },
-    });
-
-    if (!trip) return { success: false, error: "Trip not found." };
+    if (!canManageBusiness(user)) return { success: false, error: "Invoice not found." };
 
     const invoiceNumber = await generateInvoiceNumber();
     const paidAmount    = trip.payments.reduce((sum, p) => sum + Number(p.amount), 0);
@@ -107,8 +112,10 @@ export async function getInvoiceById(
   id: string
 ): Promise<ActionResult<InvoiceDetail>> {
   try {
-    const invoice = await prisma.invoice.findUnique({
-      where: { id },
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, error: "Unauthorized." };
+    const invoice = await prisma.invoice.findFirst({
+      where: { id, trip: { is: getTripDataScope(user) } },
       include: {
         trip: {
           include: {

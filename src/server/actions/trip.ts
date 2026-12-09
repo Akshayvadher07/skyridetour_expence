@@ -12,6 +12,7 @@ import { computeTripFinancials }  from "@/lib/calculations/financials";
 import { incrementTollPassUsage } from "@/server/actions/toll-pass";
 import type { ActionResult }      from "@/types";
 import type { Prisma }            from "@prisma/client";
+import { canManageBusiness, getAuthenticatedUser, getOwnerDataScope, getTripDataScope } from "@/lib/authorization";
 
 // =============================================================================
 // TYPES
@@ -82,9 +83,13 @@ export async function getTrips(opts?: {
       paymentStatus, tripType, dateFrom, dateTo,
       page = 1, limit = 50,
     } = opts ?? {};
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, error: "Unauthorized." };
+    if (!canManageBusiness(user)) return { success: false, error: "Forbidden." };
 
     const searchTerm = query?.trim() ?? "";
     const where: Prisma.TripWhereInput = {
+      ...getTripDataScope(user),
       ...(vehicleId     && { vehicleId }),
       ...(driverId      && { driverId }),
       ...(paymentStatus && { paymentStatus: paymentStatus as Prisma.EnumPaymentStatusFilter }),
@@ -136,13 +141,16 @@ export async function getTripById(
   id: string
 ): Promise<ActionResult<TripDetail>> {
   try {
-    const trip = await prisma.trip.findUnique({
-      where: { id },
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, error: "Unauthorized." };
+    if (!canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const trip = await prisma.trip.findFirst({
+      where: { id, ...getTripDataScope(user) },
       include: {
         vehicle:  { select: { name: true, registrationNumber: true } },
         driver:   { select: { name: true, phone: true } },
         payments: { orderBy: { paymentDate: "desc" } },
-        expenses: true,
+        expenses: { where: getOwnerDataScope(user) },
         invoices: { select: { id: true, invoiceNumber: true, createdAt: true } },
       },
     });
@@ -162,11 +170,37 @@ export async function createTrip(
   data: TripInput
 ): Promise<ActionResult<{ id: string; tripNumber: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = tripSchema.safeParse(data);
     if (!parsed.success) {
       return { success: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
     }
     const d = parsed.data;
+    const matchingClients = d.clientAccountEmail
+      ? await prisma.user.findMany({
+          where: {
+            email: { equals: d.clientAccountEmail, mode: "insensitive" },
+            role: "CLIENT",
+          },
+          select: { id: true },
+          take: 2,
+        })
+      : [];
+    if (d.clientAccountEmail && matchingClients.length !== 1) {
+      return { success: false, error: "No registered client account matches that email." };
+    }
+    const linkedClient = matchingClients[0];
+
+    if (user.role !== "ADMIN") {
+      const [vehicle, driver] = await Promise.all([
+        d.vehicleId ? prisma.vehicle.findFirst({ where: { id: d.vehicleId, ownerId: user.id }, select: { id: true } }) : null,
+        d.driverId ? prisma.driver.findFirst({ where: { id: d.driverId, ownerId: user.id }, select: { id: true } }) : null,
+      ]);
+      if ((d.vehicleId && !vehicle) || (d.driverId && !driver)) {
+        return { success: false, error: "Referenced record not found." };
+      }
+    }
 
     const financials = computeTripFinancials({
       tripAmount:    d.tripAmount,
@@ -191,6 +225,8 @@ export async function createTrip(
 
     const trip = await prisma.trip.create({
       data: {
+        ownerId: user.role === "ADMIN" ? null : user.id,
+        clientId: linkedClient?.id ?? null,
         tripNumber,
         date:            new Date(d.date),
         customerName:    d.customerName,
@@ -249,14 +285,26 @@ export async function updateTrip(
   data: UpdateTripInput
 ): Promise<ActionResult<{ id: string; tripNumber: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = updateTripSchema.safeParse(data);
     if (!parsed.success) {
       return { success: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
     }
     const d = parsed.data;
 
-    const existing = await prisma.trip.findUnique({ where: { id } });
+    const existing = await prisma.trip.findFirst({ where: { id, ...getOwnerDataScope(user) } });
     if (!existing) return { success: false, error: "Trip not found." };
+
+    if (user.role !== "ADMIN") {
+      const [vehicle, driver] = await Promise.all([
+        d.vehicleId ? prisma.vehicle.findFirst({ where: { id: d.vehicleId, ownerId: user.id }, select: { id: true } }) : null,
+        d.driverId ? prisma.driver.findFirst({ where: { id: d.driverId, ownerId: user.id }, select: { id: true } }) : null,
+      ]);
+      if ((d.vehicleId && !vehicle) || (d.driverId && !driver)) {
+        return { success: false, error: "Referenced record not found." };
+      }
+    }
 
     const merged = {
       tripAmount:          d.tripAmount          ?? Number(existing.tripAmount),
@@ -335,6 +383,13 @@ export async function deleteTrip(
   id: string
 ): Promise<ActionResult<{ id: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const existing = await prisma.trip.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!existing) return { success: false, error: "Trip not found." };
     await prisma.trip.delete({ where: { id } });
     revalidatePath("/trips");
     revalidatePath("/dashboard");

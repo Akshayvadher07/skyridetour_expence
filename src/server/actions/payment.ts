@@ -9,7 +9,8 @@ import { revalidatePath } from "next/cache";
 import { prisma }         from "@/lib/prisma";
 import { z }              from "zod";
 import type { ActionResult } from "@/types";
-import type { Prisma }       from "@prisma/client";
+import type { Prisma, UserRole } from "@prisma/client";
+import { canManageBusiness, getAuthenticatedUser, getTripDataScope } from "@/lib/authorization";
 
 export type PaymentRecord = Prisma.PaymentGetPayload<{ select: {
   id: true; amount: true; paymentMethod: true; paymentDate: true; notes: true;
@@ -29,9 +30,9 @@ export type RecordPaymentInput = z.infer<typeof recordPaymentSchema>;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-async function recalculatePaymentStatus(tripId: string): Promise<void> {
-  const trip = await prisma.trip.findUnique({
-    where:  { id: tripId },
+async function recalculatePaymentStatus(tripId: string, userId: string, role: UserRole): Promise<void> {
+  const trip = await prisma.trip.findFirst({
+    where:  { id: tripId, ...(role === "ADMIN" ? {} : { ownerId: userId }) },
     select: { tripAmount: true },
   });
   if (!trip) return;
@@ -66,16 +67,18 @@ export async function getPaymentsForTrip(
   tripAmount: number;
 }>> {
   try {
-    const [trip, payments] = await Promise.all([
-      prisma.trip.findUnique({ where: { id: tripId }, select: { tripAmount: true } }),
-      prisma.payment.findMany({
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, error: "Unauthorized." };
+    const trip = await prisma.trip.findFirst({
+      where: { id: tripId, ...getTripDataScope(user) },
+      select: { tripAmount: true },
+    });
+    if (!trip) return { success: false, error: "Trip not found." };
+    const payments = await prisma.payment.findMany({
         where:   { tripId },
         orderBy: { paymentDate: "desc" },
         select:  { id: true, amount: true, paymentMethod: true, paymentDate: true, notes: true },
-      }),
-    ]);
-
-    if (!trip) return { success: false, error: "Trip not found." };
+      });
 
     const totalPaid  = payments.reduce((s, p) => s + Number(p.amount), 0);
     const tripAmount = Number(trip.tripAmount);
@@ -92,11 +95,18 @@ export async function recordPayment(
   data: RecordPaymentInput
 ): Promise<ActionResult<{ id: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = recordPaymentSchema.safeParse(data);
     if (!parsed.success) {
       return { success: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
     }
     const d = parsed.data;
+    const trip = await prisma.trip.findFirst({
+      where: { id: d.tripId, ...(user.role === "ADMIN" ? {} : { ownerId: user.id }) },
+      select: { id: true },
+    });
+    if (!trip) return { success: false, error: "Trip not found." };
 
     const payment = await prisma.payment.create({
       data: {
@@ -109,7 +119,7 @@ export async function recordPayment(
       select: { id: true },
     });
 
-    await recalculatePaymentStatus(d.tripId);
+    await recalculatePaymentStatus(d.tripId, user.id, user.role);
     revalidatePath(`/trips/${d.tripId}`);
     revalidatePath("/trips");
     revalidatePath("/dashboard");
@@ -125,8 +135,19 @@ export async function deletePayment(
   tripId:    string
 ): Promise<ActionResult<{ id: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const trip = await prisma.trip.findFirst({
+      where: { id: tripId, ...(user.role === "ADMIN" ? {} : { ownerId: user.id }) },
+      select: { id: true },
+    });
+    const payment = await prisma.payment.findFirst({
+      where: { id: paymentId, tripId },
+      select: { id: true },
+    });
+    if (!trip || !payment) return { success: false, error: "Payment not found." };
     await prisma.payment.delete({ where: { id: paymentId } });
-    await recalculatePaymentStatus(tripId);
+    await recalculatePaymentStatus(tripId, user.id, user.role);
     revalidatePath(`/trips/${tripId}`);
     revalidatePath("/trips");
     return { success: true, data: { id: paymentId } };

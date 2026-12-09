@@ -8,6 +8,7 @@
 
 import { prisma } from "@/lib/prisma";
 import type { ActionResult } from "@/types";
+import { canManageBusiness, getAuthenticatedUser, getOwnerDataScope, getTripDataScope } from "@/lib/authorization";
 
 export interface ReportMetrics {
   totalTrips:        number;
@@ -35,39 +36,22 @@ export interface ReportsData {
   driverYields:  AssetYield[];
 }
 
-const FALLBACK_REPORTS: ReportsData = {
-  summary: {
-    totalTrips: 10,
-    grossRevenue: 86300,
-    directCosts: 39710,
-    overheadCosts: 30000,
-    totalExpenses: 69710,
-    netProfit: 16590,
-    profitMargin: 19.22,
-    avgTicketSize: 8630,
-  },
-  vehicleYields: [
-    { id: "v1", name: "Ertiga CNG (GJ-01-AB-1234)", tripsCount: 5, revenue: 29300, directCosts: 13070, netYield: 16230 },
-    { id: "v2", name: "Innova Crysta Diesel (GJ-03-CD-5678)", tripsCount: 5, revenue: 57000, directCosts: 26640, netYield: 30360 },
-  ],
-  driverYields: [
-    { id: "d1", name: "Ramesh Kumar", tripsCount: 5, revenue: 29300, directCosts: 13070, netYield: 16230 },
-    { id: "d2", name: "Suresh Jadav", tripsCount: 5, revenue: 57000, directCosts: 26640, netYield: 30360 },
-  ],
-};
-
 export async function getReportsData(
   dateFrom?: string,
   dateTo?:   string
 ): Promise<ActionResult<ReportsData>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const tripScope = getTripDataScope(user);
+    const ownerScope = getOwnerDataScope(user);
     const from = dateFrom ? new Date(dateFrom) : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
     const to   = dateTo   ? new Date(dateTo)   : new Date();
 
     to.setHours(23, 59, 59, 999);
 
-    const tripWhere = { date: { gte: from, lte: to } };
-    const expenseWhere = { date: { gte: from, lte: to } };
+    const tripWhere = { ...tripScope, date: { gte: from, lte: to } };
+    const expenseWhere = { ...ownerScope, date: { gte: from, lte: to } };
 
     const [tripAgg, overheadAgg, vehicleList, driverList] = await Promise.all([
       prisma.trip.aggregate({
@@ -82,12 +66,12 @@ export async function getReportsData(
       }),
 
       prisma.vehicle.findMany({
-        where:   { isActive: true },
+        where:   { ...ownerScope, isActive: true },
         select:  { id: true, name: true, registrationNumber: true },
       }),
 
       prisma.driver.findMany({
-        where:   { status: "ACTIVE" },
+        where:   { ...ownerScope, status: "ACTIVE" },
         select:  { id: true, name: true },
       }),
     ]);
@@ -160,11 +144,8 @@ export async function getReportsData(
         driverYields:  driverYields.sort((a, b) => b.revenue - a.revenue),
       },
     };
-  } catch {
-    console.warn("[getReportsData] Database server offline, using fallback reports data.");
-    return {
-      success: true,
-      data: FALLBACK_REPORTS,
-    };
+  } catch (error) {
+    console.error("[getReportsData]", error);
+    return { success: false, error: "Failed to fetch reports data." };
   }
 }

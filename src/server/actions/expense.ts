@@ -10,6 +10,7 @@ import {
 } from "@/lib/validators/expense";
 import type { ActionResult } from "@/types";
 import type { Prisma }       from "@prisma/client";
+import { canManageBusiness, getAuthenticatedUser, getOwnerDataScope } from "@/lib/authorization";
 
 export type ExpenseWithRefs = Prisma.ExpenseGetPayload<{
   include: {
@@ -34,6 +35,8 @@ export async function getExpenses(opts?: {
   page?:       number;
 }): Promise<ActionResult<{ expenses: ExpenseWithRefs[]; total: number; totalAmount: number }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const {
       vehicleId, tripId, category,
       dateFrom, dateTo,
@@ -41,6 +44,7 @@ export async function getExpenses(opts?: {
     } = opts ?? {};
 
     const where: Prisma.ExpenseWhereInput = {
+      ...getOwnerDataScope(user),
       ...(vehicleId && { vehicleId }),
       ...(tripId    && { tripId }),
       ...(category  && { category: category as Prisma.EnumExpenseCategoryFilter }),
@@ -86,14 +90,27 @@ export async function createExpense(
   data: ExpenseInput
 ): Promise<ActionResult<{ id: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = expenseSchema.safeParse(data);
     if (!parsed.success) {
       return { success: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
     }
     const d = parsed.data;
 
+    if (user.role !== "ADMIN") {
+      const [vehicle, trip] = await Promise.all([
+        d.vehicleId ? prisma.vehicle.findFirst({ where: { id: d.vehicleId, ownerId: user.id }, select: { id: true } }) : null,
+        d.tripId ? prisma.trip.findFirst({ where: { id: d.tripId, ownerId: user.id }, select: { id: true } }) : null,
+      ]);
+      if ((d.vehicleId && !vehicle) || (d.tripId && !trip)) {
+        return { success: false, error: "Referenced record not found." };
+      }
+    }
+
     const expense = await prisma.expense.create({
       data: {
+        ownerId:     user.role === "ADMIN" ? null : user.id,
         date:        new Date(d.date),
         category:    d.category,
         amount:      d.amount,
@@ -117,11 +134,29 @@ export async function updateExpense(
   data: UpdateExpenseInput
 ): Promise<ActionResult<{ id: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const parsed = updateExpenseSchema.safeParse(data);
     if (!parsed.success) {
       return { success: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
     }
     const d = parsed.data;
+
+    const existing = await prisma.expense.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!existing) return { success: false, error: "Expense not found." };
+
+    if (user.role !== "ADMIN") {
+      const [vehicle, trip] = await Promise.all([
+        d.vehicleId ? prisma.vehicle.findFirst({ where: { id: d.vehicleId, ownerId: user.id }, select: { id: true } }) : null,
+        d.tripId ? prisma.trip.findFirst({ where: { id: d.tripId, ownerId: user.id }, select: { id: true } }) : null,
+      ]);
+      if ((d.vehicleId && !vehicle) || (d.tripId && !trip)) {
+        return { success: false, error: "Referenced record not found." };
+      }
+    }
 
     const expense = await prisma.expense.update({
       where: { id },
@@ -148,6 +183,13 @@ export async function deleteExpense(
   id: string
 ): Promise<ActionResult<{ id: string }>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
+    const existing = await prisma.expense.findFirst({
+      where: { id, ...getOwnerDataScope(user) },
+      select: { id: true },
+    });
+    if (!existing) return { success: false, error: "Expense not found." };
     await prisma.expense.delete({ where: { id } });
     revalidatePath("/expenses");
     return { success: true, data: { id } };
@@ -163,7 +205,10 @@ export async function getExpenseCategoryBreakdown(
   dateTo?:   string
 ): Promise<ActionResult<{ category: string; total: number }[]>> {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user || !canManageBusiness(user)) return { success: false, error: "Forbidden." };
     const where: Prisma.ExpenseWhereInput = {
+      ...getOwnerDataScope(user),
       ...(dateFrom && dateTo && {
         date: { gte: new Date(dateFrom), lte: new Date(dateTo) },
       }),

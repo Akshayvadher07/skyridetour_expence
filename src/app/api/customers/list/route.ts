@@ -3,18 +3,25 @@
 
 import { NextResponse } from "next/server";
 import { prisma }       from "@/lib/prisma";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { canManageBusiness, getAuthenticatedUser, getOwnerDataScope } from "@/lib/authorization";
+
+function jsonResponse(body: object, status = 200) {
+  return NextResponse.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store" },
+  });
+}
 
 export async function GET() {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    if (session.user.role === "CLIENT") {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const user = await getAuthenticatedUser();
+    if (!user) return jsonResponse({ error: "Unauthorized" }, 401);
+    if (!canManageBusiness(user)) {
+      return jsonResponse({ error: "Forbidden" }, 403);
     }
 
     const trips = await prisma.trip.findMany({
+      where: getOwnerDataScope(user),
       select: { customerName: true, customerPhone: true },
       distinct: ["customerPhone"],
       orderBy: { date: "desc" },
@@ -24,8 +31,9 @@ export async function GET() {
       name:  t.customerName,
       phone: t.customerPhone,
     }));
-    return NextResponse.json({ data: customers });
-  } catch {
-    return NextResponse.json({ data: [] });
+    return jsonResponse({ data: customers });
+  } catch (error) {
+    console.error("[customers/list]", error);
+    return jsonResponse({ error: "Failed to fetch customers." }, 500);
   }
 }

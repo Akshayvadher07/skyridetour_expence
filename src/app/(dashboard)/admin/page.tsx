@@ -1,14 +1,13 @@
 import { redirect } from "next/navigation";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { getDashboardData } from "@/server/actions/dashboard";
 import { DashboardClient } from "@/components/dashboard/DashboardClient";
+import { getAuthenticatedUser } from "@/lib/authorization";
 
 export const dynamic = "force-dynamic";
 
 export default async function AdminDashboardPage() {
-  const session = await getServerSession(authOptions);
-  if (session?.user.role !== "ADMIN") redirect("/dashboard");
+  const user = await getAuthenticatedUser();
+  if (!user || user.role !== "ADMIN") redirect("/dashboard");
 
   const result = await getDashboardData();
   if (!result.success) {
